@@ -10,7 +10,7 @@ type CleanerInternal = Typedef.CleanerInternal
 type CleanerClass = Typedef.CleanerClass
 
 ----- dependencies -----
-local go = require("@pkg/go")
+local go = require("./roblox_packages/go")
 
 ----- CONFIG & varaiables -----
 local signalWarned = false
