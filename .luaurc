@@ -1,0 +1,6 @@
+{
+  "aliases": {
+    "pkg": "./lune_packages/"
+  },
+  "languageMode": "strict"
+}

@@ -1,22 +1,20 @@
---!strict
---!native
---!optimize 2
 ----- Typedef -----
 local Typedef = require("@self/Typedef")
 
 type SignalLike<T...> = Typedef.SignalLike<T...>
 type Cleanable = Typedef.Cleanable
-type CleanUpFunction = Typedef.CleanUpFunction
 type Constructable<T, A...> = Typedef.Constructable<T, A...>
-
-type PrivateMethods<self> = Typedef.PrivateMethods<self>
-type PublicMethods<self> = Typedef.PublicMethods<self>
 
 export type CleanerObject = Typedef.CleanerObject
 type CleanerInternal = Typedef.CleanerInternal
 type CleanerClass = Typedef.CleanerClass
 
+----- dependencies -----
+local go = require("@pkg/go")
+
 ----- CONFIG & varaiables -----
+local signalWarned = false
+
 local DEFAULT_CLEAN_UP_METHODS = table.freeze({
 	"Destroy",
 	"Disconnect",
@@ -25,7 +23,15 @@ local DEFAULT_CLEAN_UP_METHODS = table.freeze({
 })
 
 local DEFAULT_SIGNAL_CONSTRUCTOR: () -> SignalLike<...any> = function()
+	if not signalWarned then
+		warn(
+			`[MiCleaner] not using a custom signal it's highly advised to use a custom signal using the "UseSignal" function`
+		)
+		signalWarned = true
+	end
+
 	local callbacks = {}
+
 	return {
 		Connect = function(self, callback)
 			callbacks[callback] = true
@@ -60,7 +66,7 @@ local DEFAULT_SIGNAL_CONSTRUCTOR: () -> SignalLike<...any> = function()
 		end,
 		Fire = function(self, ...)
 			for callback in callbacks do
-				task.spawn(callback, ...)
+				go(callback, ...)
 			end
 		end,
 		Destroy = function(self)
@@ -69,8 +75,16 @@ local DEFAULT_SIGNAL_CONSTRUCTOR: () -> SignalLike<...any> = function()
 	}
 end
 
------ Helper functions -----
-local function GetCleanUpFunctionFromObject(Obj: Cleanable, CleanUpMethod: string?, level: number): CleanUpFunction
+----- functions -----
+local table_pack = table.pack
+local table_unpack = table.unpack
+local table_clear = table.clear
+
+local function GetCleanUpFunctionFromObject(
+	Obj: Cleanable,
+	CleanUpMethod: string?,
+	level: number
+): Typedef.CleanUpFunction
 	if not Obj then
 		error(`Invalid object got nil`, level)
 	end
@@ -94,20 +108,22 @@ local function GetCleanUpFunctionFromObject(Obj: Cleanable, CleanUpMethod: strin
 			if method and typeof(method) == "function" then
 				return method
 			end
-			error(`Invalid clean up method for object`, level)
+			error(`[MiCleaner] Invalid clean up method '{CleanUpMethod}' for object {Obj}`, level)
 		end
+
 		for _, name in DEFAULT_CLEAN_UP_METHODS do
 			local method = Obj[name] or Obj[name:lower()]
 			if method and typeof(method) == "function" then
 				return method
 			end
 		end
-		error(`Couldn't find a valid cleanup method on table object`, level)
+		error(`[MiCleaner] no default clean up methods for object {Obj}`, level)
 	end
 
 	if typeof(Obj) == "Instance" then
 		return Obj.Destroy
 	end
+
 	if typeof(Obj) == "RBXScriptConnection" then
 		return Obj.Disconnect
 	end
@@ -120,160 +136,171 @@ local function AssertSignalLike(obj: any)
 		typeof(obj) ~= "RBXScriptSignal"
 		and (typeof(obj) ~= "table" or typeof(obj.Connect) ~= "function" or typeof(obj.Once) ~= "function")
 	then
-		error(`Invalid argument #1 (RBXScriptSignal or SignalLike expected, got {typeof(obj)})`, 3)
+		error(`[MiCleaner] Invalid argument #1 (RBXScriptSignal or SignalLike expected, got {typeof(obj)})`, 3)
+	end
+end
+
+local function CheckIfCleaning(self: CleanerInternal, methodName: string)
+	if self._isCleaning then
+		error(`[MiCleaner] called MiCleaner:{methodName} while cleaning`, 3)
 	end
 end
 
 ----- Class -----
 local MiCleaner: CleanerClass
 
-local PrivateMethods: PrivateMethods<CleanerInternal> = {
-	__CheckIfCleaning = function(self, methodName)
-		if self._isCleaning then
-			error(`called MiCleaner:{methodName} while cleaning`, 3)
-		end
-	end,
+local function Add<T>(self: CleanerInternal, cleanable: Cleanable & T, cleanUpMethod: keyof<T>?): T
+	CheckIfCleaning(self, `Add`)
+	self._CleanEntries[cleanable] = GetCleanUpFunctionFromObject(cleanable, cleanUpMethod, 3)
+	return cleanable
+end
 
-	__FindObjectIndex = function(self, obj)
-		for i, entry in self._CleanEntries do
-			if entry.Object == obj then
-				return i
-			end
-		end
-		return nil
-	end,
+local function Clone(self: CleanerInternal, instance: Instance)
+	CheckIfCleaning(self, `Clone`)
+	return Add(self, instance:Clone())
+end
 
-	__FindAndCleanObject = function(self, obj)
-		local CleanEntries = self._CleanEntries
-		local index = self:__FindObjectIndex(obj)
-		if index then
-			local entry = CleanEntries[index]
-			local last = #CleanEntries
-			CleanEntries[index] = CleanEntries[last]
-			CleanEntries[last] = nil
-			entry.CleanUpFunction(entry.Object)
-			return true
-		end
-		return false
-	end,
-}
+local function Construct<T, A...>(self: CleanerInternal, class: Constructable<T, A...>, cleanUpMethod: keyof<T>?, ...: A...)
+	CheckIfCleaning(self, `Construct`)
 
-local PublicMethods: PublicMethods<CleanerInternal> = {
-	Add = function<T>(self, cleanable, cleanUpMethod): T
-		self:__CheckIfCleaning(`Add`)
-		table.insert(self._CleanEntries, {
-			Object = cleanable,
-			CleanUpFunction = GetCleanUpFunctionFromObject(cleanable, cleanUpMethod, 3),
-		})
-		return cleanable
-	end,
+	local object = if typeof(class) == "table"
+		then class.new(...)
+		elseif typeof(class) == "function" then class(...)
+		else error(`Invalid argument #1 to 'Cleaner:Construct' (got "{typeof(class)}")`, 2)
 
-	Clone = function<T>(self, inst): T
-		self:__CheckIfCleaning(`Clone`)
-		return self:Add(inst:Clone())
-	end,
+	return Add(self, object, cleanUpMethod)
+end
 
-	Extend = function(self)
-		self:__CheckIfCleaning(`Extend`)
-		return self:Construct(MiCleaner, `Destroy`)
-	end,
+local function Extend(self: CleanerInternal)
+	CheckIfCleaning(self, `Extend`)
+	return Construct(self, MiCleaner.new, "Destroy")
+end
 
-	Construct = function<T, A...>(self, class: Constructable<T, A...>, cleanUpMethod, ...)
-		self:__CheckIfCleaning(`Construct`)
-		local object = if typeof(class) == "table"
-			then class.new(...)
-			elseif typeof(class) == "function" then class(...)
-			else error(`Invalid argument #1 to 'Cleaner:Construct' (got "{typeof(class)}")`, 2)
-		return self:Add(object, cleanUpMethod)
-	end,
+local function Constructor<T, A...>(self: CleanerInternal, class: Constructable<T, A...>, cleanUpMethod: keyof<T>?)
+	CheckIfCleaning(self, `Constructor`)
+	return function(...: A...)
+		return Construct(self, class, cleanUpMethod, ...)
+	end
+end
 
-	Constructer = function(self, class, cleanUpMethod)
-		self:__CheckIfCleaning(`Constructer`)
-		return function(...)
-			return self:Construct(class, cleanUpMethod, ...)
-		end
-	end,
+local function Remove(self: CleanerInternal, cleanable: Cleanable)
+	CheckIfCleaning(self, `Remove`)
 
-	Remove = function(self, cleanable)
-		self:__CheckIfCleaning(`Remove`)
-		if not self:__FindAndCleanObject(cleanable) then
-			warn(`[MiCleaner] Object not found in cleaner, nothing was removed`)
-		end
-	end,
+	local cleanupFunction = self._CleanEntries[cleanable]
+	if cleanupFunction then
+		go(cleanupFunction, cleanable)
+		self._CleanEntries[cleanable] = nil
+	end
+end
 
-	Pop = function(self, cleanable)
-		self:__CheckIfCleaning(`Pop`)
-		local index = self:__FindObjectIndex(cleanable)
-		if index then
-			local CleanEntries = self._CleanEntries
-			local last = #CleanEntries
-			CleanEntries[index] = CleanEntries[last]
-			CleanEntries[last] = nil
-		else
-			warn(`[MiCleaner] Object not found in cleaner`)
-		end
-	end,
+local function Untrack(self: CleanerInternal, cleanable: Cleanable)
+	CheckIfCleaning(self, `Untrack`)
+	self._CleanEntries[cleanable] = nil
+end
 
-	Connect = function(self, signal, callback)
-		self:__CheckIfCleaning(`Connect`)
-		AssertSignalLike(signal)
-		local cn = (signal :: SignalLike<...any>):Connect(callback)
-		table.insert(self._CleanEntries, {
-			Object = cn,
-			CleanUpFunction = GetCleanUpFunctionFromObject(cn, nil, 4),
-		})
-		return cn
-	end,
+local function Connect<T...>(self: CleanerInternal, signal: SignalLike<T...> | RBXScriptSignal<T...>, callback: (T...) -> ())
+	CheckIfCleaning(self, `Connect`)
+	AssertSignalLike(signal)
 
-	Once = function(self, signal, callback)
-		self:__CheckIfCleaning(`Once`)
-		AssertSignalLike(signal)
-		local cn = (signal :: SignalLike<...any>):Once(callback)
-		table.insert(self._CleanEntries, {
-			Object = cn,
-			CleanUpFunction = GetCleanUpFunctionFromObject(cn, nil, 4),
-		})
-		return cn
-	end,
+	local cn = (signal :: SignalLike<T...>):Connect(callback)
+	self._CleanEntries[cn] = cn.Disconnect
 
-	Attach = function(self, inst)
-		self:__CheckIfCleaning(`Attach`)
-		if not inst:IsDescendantOf(game) then
-			error(`Instance is not a descendant of game`, 2)
-		end
-		self:Once(inst.Destroying, function()
-			self:Clean()
-		end)
-	end,
+	return cn
+end
 
-	Clean = function(self)
-		if self._isDestroyed then
-			return
-		end
-		self:__CheckIfCleaning(`Clean`)
-		self._isCleaning = true
+local function Once<T...>(self: CleanerInternal, signal: SignalLike<T...> | RBXScriptSignal<T...>, callback: (T...) -> ())
+	CheckIfCleaning(self, `Once`)
+	AssertSignalLike(signal)
 
-		for _, entry in self._CleanEntries do
-			entry.CleanUpFunction(entry.Object)
-		end
-		table.clear(self._CleanEntries)
+	local cn = (signal :: SignalLike<T...>):Once(callback)
 
-		self.OnClean:Fire()
-		self._isCleaning = false
-	end,
+	self._CleanEntries[cn] = cn.Disconnect
 
-	Destroy = function(self)
-		if self._isDestroyed then
-			return
-		end
-		self._isDestroyed = true
-		self:Clean()
-		self.OnClean:Destroy()
-	end,
-}
+	return cn
+end
+
+local function ConnectWith<T...>(
+	self: CleanerInternal,
+	signal: SignalLike<...any> | RBXScriptSignal<...any>,
+	callback: (T...) -> (),
+	...: T...
+)
+	CheckIfCleaning(self, `ConnectWith`)
+	AssertSignalLike(signal)
+
+	local n = select("#", ...)
+	local args = table_pack(... :: any)
+
+	local cn = (signal :: SignalLike<>):Connect(function()
+		callback(table_unpack(args, 1, n))
+	end)
+
+	self._CleanEntries[cn] = cn.Disconnect
+
+	return cn
+end
+
+local function OnceWith<T...>(
+	self: CleanerInternal,
+	signal: SignalLike<...any> | RBXScriptSignal<...any>,
+	callback: (T...) -> (),
+	...: T...
+)
+	CheckIfCleaning(self, `Once`)
+	AssertSignalLike(signal)
+
+	local n = select("#", ...)
+	local args = table_pack(... :: any)
+
+	local cn = (signal :: SignalLike<>):Once(function()
+		callback(table_unpack(args, 1, n))
+	end)
+
+	self._CleanEntries[cn] = cn.Disconnect
+
+	return cn
+end
+
+local function Clean(self: CleanerInternal)
+	if self._isDestroyed then
+		return
+	end
+
+	CheckIfCleaning(self, `Clean`)
+	self._isCleaning = true
+
+	for obj, cleanupFunction in self._CleanEntries do
+		go(cleanupFunction, obj)
+	end
+
+	table_clear(self._CleanEntries)
+
+	self.OnClean:Fire()
+	self._isCleaning = false
+end
+
+local function Attach(self: CleanerInternal, instance: Instance)
+	CheckIfCleaning(self, `Attach`)
+	if not instance:IsDescendantOf(game) then
+		error(`Instance is not a descendant of game`, 2)
+	end
+
+	OnceWith(self, instance.Destroying, Clean, self)
+end
+
+local function Destroy(self: CleanerInternal)
+	if self._isDestroyed then
+		return
+	end
+
+	Clean(self)
+
+	self._isDestroyed = true
+	self.OnClean:Destroy()
+end
 
 MiCleaner = {
-	new = function()
+	new = function(): CleanerObject
 		local self: CleanerInternal = {
 
 			OnClean = DEFAULT_SIGNAL_CONSTRUCTOR(),
@@ -281,29 +308,26 @@ MiCleaner = {
 			_isCleaning = false,
 			_isDestroyed = false,
 
-			Add = PublicMethods.Add,
-			Clone = PublicMethods.Clone,
-			Construct = PublicMethods.Construct,
-			Constructer = PublicMethods.Constructer,
-			Extend = PublicMethods.Extend,
-			Remove = PublicMethods.Remove,
-			Pop = PublicMethods.Pop,
-			Connect = PublicMethods.Connect,
-			Once = PublicMethods.Once,
-			Attach = PublicMethods.Attach,
-			Clean = PublicMethods.Clean,
-			Destroy = PublicMethods.Destroy,
-
-			__CheckIfCleaning = PrivateMethods.__CheckIfCleaning,
-			__FindObjectIndex = PrivateMethods.__FindObjectIndex,
-			__FindAndCleanObject = PrivateMethods.__FindAndCleanObject,
+			Add = Add,
+			Clone = Clone,
+			Construct = Construct,
+			Constructor = Constructor,
+			Extend = Extend,
+			Remove = Remove,
+			Untrack = Untrack,
+			Connect = Connect,
+			Once = Once,
+			Attach = Attach,
+			Clean = Clean,
+			Destroy = Destroy,
+			ConnectWith = ConnectWith,
+			OnceWith = OnceWith,
 		}
 
-		return self :: CleanerObject
+		return self
 	end,
 
 	UseSignal = function(SignalCn: () -> SignalLike<...any>)
-		-- TODO add runtime check
 		DEFAULT_SIGNAL_CONSTRUCTOR = SignalCn
 	end,
 }
