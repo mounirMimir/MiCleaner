@@ -1,6 +1,6 @@
 {
   "aliases": {
-    "pkg": "./lune_packages/"
+    "pkg": "./roblox_packages/"
   },
   "languageMode": "strict"
 }
