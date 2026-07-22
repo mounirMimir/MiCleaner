@@ -23,56 +23,56 @@ export type Cleanable =
 	| RBXScriptConnection
 	| (...any) -> ...any
 
-type PublicAttributes = {
-	read OnClean: SignalLike<...any>,
-}
-
 type PrivateAttributes = {
 	_isCleaning: boolean,
 	_isDestroyed: boolean,
 	_CleanEntries: { [Cleanable]: CleanUpFunction },
 }
 
-type PublicMethods<S, E> = {
-	read Add: <T>(self: S, cleanable: Cleanable & T, cleanUpMethod: keyof<T>?) -> T,
-	read Clone: <T>(self: S, instance: Instance & T) -> T,
-	read Extend: (self: S) -> E,
-	read Construct: <T, A...>(self: S, Class: Constructable<T, A...>, cleanUpMethod: keyof<T>?, A...) -> T,
-	read Constructor: <T, A...>(self: S, Class: Constructable<T, A...>, cleanUpMethod: keyof<T>?) -> (A...) -> T,
-	read Remove: (self: S, cleanable: Cleanable) -> (),
-	read Untrack: (self: S, cleanable: Cleanable) -> (),
+export type CleanerObject = {
+	read OnClean: SignalLike<...any>,
+	read Add: <T>(self: CleanerObject, cleanable: Cleanable & T, cleanUpMethod: keyof<T>?) -> T,
+	read Clone: <T>(self: CleanerObject, instance: Instance & T) -> T,
+	read Extend: (self: CleanerObject) -> CleanerObject,
+	read Construct: <T, A...>(self: CleanerObject, Class: Constructable<T, A...>, cleanUpMethod: keyof<T>?, A...) -> T,
+	read Constructor: <T, A...>(
+		self: CleanerObject,
+		Class: Constructable<T, A...>,
+		cleanUpMethod: keyof<T>?
+	) -> (A...) -> T,
+	read Remove: (self: CleanerObject, cleanable: Cleanable) -> (),
+	read Untrack: (self: CleanerObject, cleanable: Cleanable) -> (),
 	read Connect: <T...>(
-		self: S,
+		self: CleanerObject,
 		signal: SignalLike<T...> | RBXScriptSignal<T...>,
 		callback: (T...) -> ()
 	) -> ConnectionLike,
 
 	read Once: <T...>(
-		self: S,
+		self: CleanerObject,
 		signal: SignalLike<T...> | RBXScriptSignal<T...>,
 		callback: (T...) -> ()
 	) -> ConnectionLike,
 
 	read ConnectWith: <T...>(
-		self: S,
+		self: CleanerObject,
 		signal: SignalLike<...any> | RBXScriptSignal<...any>,
 		callback: (T...) -> (),
 		T...
 	) -> ConnectionLike,
 
 	read OnceWith: <T...>(
-		self: S,
+		self: CleanerObject,
 		signal: SignalLike<...any> | RBXScriptSignal<...any>,
 		callback: (T...) -> (),
 		T...
 	) -> ConnectionLike,
 
-	read Attach: (self: S, instance: Instance) -> (),
-	read Clean: (self: S) -> (),
-	read Destroy: (self: S) -> (),
+	read Attach: (self: CleanerObject, instance: Instance) -> (),
+	read Clean: (self: CleanerObject) -> (),
+	read Destroy: (self: CleanerObject) -> (),
 }
 
-export type CleanerObject = PublicAttributes & PublicMethods<any, CleanerObject>
 export type CleanerInternal = CleanerObject & PrivateAttributes
 
 export type CleanerClass = {

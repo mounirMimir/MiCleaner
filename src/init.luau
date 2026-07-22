@@ -1,3 +1,4 @@
+--!nonstrict
 ----- Typedef -----
 local Typedef = require("@self/Typedef")
 
