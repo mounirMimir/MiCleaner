@@ -13,8 +13,3 @@ It is inspired by libraries like [Trove](https://github.com/Sleitnick/RbxUtil/tr
 - Construct objects and track them automatically
 - Attach cleanup to instances
 - Supports custom signal implementations
-
-## Installation
-
-```lua
-local MiCleaner = require(path.To.MiCleaner)
